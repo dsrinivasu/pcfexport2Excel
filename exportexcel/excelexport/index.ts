@@ -1,6 +1,6 @@
 import {IInputs, IOutputs} from "./generated/ManifestTypes";
 import { Injectable } from '@angular/core';
-import * as XLSX from 'xlsx';
+import * as ExcelJS from 'exceljs';
 
 const EXCEL_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8';
 const EXCEL_EXTENSION = '.xlsx';
@@ -108,11 +108,96 @@ export class excelexport implements ComponentFramework.StandardControl<IInputs, 
 		};
 	}
 
-	private onButtonClick(event: Event): void {
-		var testss = JSON.parse(this.printable);
-		const worksheet: XLSX.WorkSheet = XLSX.utils.json_to_sheet(testss);
-    	const workbook: XLSX.WorkBook = {Sheets: {'data': worksheet}, SheetNames: ['data']};
-    	XLSX.writeFile(workbook,this.filename);
+	private async onButtonClick(event: Event): Promise<void> {
+		const testss = JSON.parse(this.printable);
+		const workbook = new ExcelJS.Workbook();
+		const worksheet = workbook.addWorksheet("data");
+		const hasHeaderConfig = testss && !Array.isArray(testss) && Array.isArray(testss.headers) && Array.isArray(testss.rows);
+		const rows = hasHeaderConfig ? testss.rows : (Array.isArray(testss) ? testss : [testss]);
+		const heading = hasHeaderConfig && typeof testss.heading === "string" && testss.heading.trim() ? testss.heading : undefined;
+		let columns: Array<{header: string; key: string; width: number}> = [];
+
+		if(hasHeaderConfig || rows.length > 0)
+		{
+			columns = hasHeaderConfig
+				? testss.headers.map((header: {name: string; width?: number}) => ({
+					header: header.name,
+					key: header.name,
+					width: typeof header.width === "number" && header.width > 0 ? header.width : 9
+				}))
+				: Object.keys(rows[0]).map(key => ({header: key, key: key, width: 9}));
+			worksheet.columns = columns;
+			worksheet.addRows(rows);
+		}
+
+		const border: Partial<ExcelJS.Borders> = {
+			top: {style: "thin", color: {argb: "FF000000"}},
+			right: {style: "thin", color: {argb: "FF000000"}},
+			bottom: {style: "thin", color: {argb: "FF000000"}},
+			left: {style: "thin", color: {argb: "FF000000"}}
+		};
+
+		if(heading && columns.length > 0)
+		{
+			worksheet.insertRow(1, [heading]);
+			worksheet.mergeCells(1, 1, 1, columns.length);
+			const headingCell = worksheet.getCell(1, 1);
+			headingCell.fill = {
+				type: "pattern",
+				pattern: "solid",
+				fgColor: {argb: "FF0000FF"}
+			};
+			headingCell.font = {bold: true, color: {argb: "FFFFFFFF"}};
+			headingCell.alignment = {horizontal: "center", vertical: "middle"};
+			headingCell.border = border;
+			worksheet.getRow(1).height = 25;
+		}
+
+		const headerRowNumber = heading ? 2 : 1;
+		worksheet.eachRow({includeEmpty: true}, row => {
+			let requiredLines = 1;
+			row.eachCell({includeEmpty: true}, cell => {
+				if(row.number === 1 && heading)
+				{
+					return;
+				}
+				cell.border = border;
+				cell.alignment = {wrapText: true, vertical: "middle"};
+
+				if(row.number === headerRowNumber)
+				{
+					cell.fill = {
+						type: "pattern",
+						pattern: "solid",
+						fgColor: {argb: "FF0000FF"}
+					};
+					cell.font = {bold: true, color: {argb: "FFFFFFFF"}};
+				}
+				else if(row.number > headerRowNumber)
+				{
+					const text = cell.value === null || cell.value === undefined ? "" : String(cell.value);
+					const columnWidth = worksheet.getColumn(cell.col).width || 10;
+					const explicitLines = text.split(/\r?\n/);
+					const cellLines = explicitLines.reduce((total, line) => {
+						return total + Math.max(1, Math.ceil(line.length / Math.max(1, columnWidth)));
+					}, 0);
+					requiredLines = Math.max(requiredLines, cellLines);
+				}
+			});
+			row.height = row.number === headerRowNumber ? 20 : (row.number > headerRowNumber ? Math.max(15, requiredLines * 15) : row.height);
+		});
+
+		const buffer = await workbook.xlsx.writeBuffer();
+		const blob = new Blob([buffer], {type: EXCEL_TYPE});
+		const url = URL.createObjectURL(blob);
+		const anchor = document.createElement("a");
+		anchor.href = url;
+		anchor.download = this.filename;
+		anchor.style.display = "none";
+		document.body.appendChild(anchor);
+		anchor.click();
+		document.body.removeChild(anchor);
+		URL.revokeObjectURL(url);
 	}
 
 	/** 
